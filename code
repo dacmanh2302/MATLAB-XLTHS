@@ -1,0 +1,173 @@
+%GIAI ĐOẠN 1
+clc; clear; close all;
+% 1. Trục thời gian
+fs = 360;                           % Tần số lấy mẫu 360 Hz 
+t = 0 : 1/fs : 5;                   % Tạo vector thời gian dài 5 giây
+N = length(t);
+
+% 2. Tạo hình dáng QRS và chuỗi nhịp tim (Mô phỏng ECG bằng tích chập)
+impulses = zeros(1, N);
+impulses(1 : fs : end) = 1;         % Tạo các vị trí nhịp tim (cách nhau 1 giây ~ 60 BPM)
+qrs_wave = [-0.2, 1.5, -0.2];       % Hình dáng sóng QRS cơ bản
+
+% Dùng tích chập (conv) để tạo tín hiệu ECG sạch
+ecg_clean = conv(impulses, qrs_wave, 'same'); 
+
+% 3. Thêm nhiễu 50Hz và nhiễu trắng
+noise_50Hz = 0.5 * sin(2*pi*50*t);  % Nhiễu điện lưới 50Hz
+white_noise = 0.1 * randn(1, N);    % Nhiễu ngẫu nhiên
+ecg_raw = ecg_clean + noise_50Hz + white_noise;
+
+% 4. Vẽ đồ thị thời gian
+figure('Name', 'Giai đoạn 1: Phân tích ECG đầu vào', 'Position', [50 50 900 500]);
+subplot(2,1,1);
+plot(t, ecg_raw, 'b');
+title('Tín hiệu ECG bị lẫn nhiễu (Miền thời gian)');
+xlabel('Thời gian (s)'); ylabel('Biên độ (mV)');
+xlim([0 5]); grid on;
+
+% 5. Phân tích phổ bằng FFT
+X_f = abs(fft(ecg_raw)); 
+f = (0:N-1) * (fs/N);
+
+subplot(2,1,2);
+plot(f(1:floor(N/2)), X_f(1:floor(N/2)), 'r');
+title('Phổ biên độ (Miền tần số) - Phát hiện đỉnh nhiễu 50Hz');
+xlabel('Tần số (Hz)'); ylabel('Biên độ');
+xlim([0 100]); grid on;
+
+
+%GIAI ĐOẠN 2
+% 1. Xử lý nhiễu điện lưới 50Hz bằng bộ lọc IIR Notch
+f_notch = 50;                   
+fn = fs/2;                      
+Wn_notch = [(f_notch-2)/fn, (f_notch+2)/fn]; 
+
+% Thiết kế lọc IIR Butterworth bậc 2
+[b_notch, a_notch] = butter(2, Wn_notch, 'stop'); 
+
+% 2. Phân tích hệ thống LTI của bộ lọc IIR 50Hz
+figure('Name', 'Giai đoạn 2.1: Phân tích hệ thống lọc IIR 50Hz', 'Position', [100 100 900 500]);
+subplot(2,2,1); zplane(b_notch, a_notch); title('Giản đồ Cực - Zero (zplane)');
+subplot(2,2,2); impz(b_notch, a_notch, 50); title('Đáp ứng xung (impz)');
+subplot(2,2,[3 4]); freqz(b_notch, a_notch, 1024, fs); title('Đáp ứng tần số (freqz)');
+
+% 3. Thực thi lọc nhiễu 50Hz
+ecg_filtered_50Hz = filter(b_notch, a_notch, ecg_raw);
+
+% 4. Xử lý nhiễu tần số thấp bằng bộ lọc FIR Highpass
+N_fir = 100;                    
+Wn_hp = 1/fn;                   
+window_func = hamming(N_fir+1); 
+b_hp = fir1(N_fir, Wn_hp, 'high', window_func);
+a_hp = 1;                       
+
+% Thực thi lọc tín hiệu lần 2 để ra kết quả cuối cùng
+ecg_clean_final = filter(b_hp, a_hp, ecg_filtered_50Hz);
+
+% 5. So sánh tín hiệu
+figure('Name', 'Giai đoạn 2.2: Kết quả lọc nhiễu', 'Position', [150 150 900 400]);
+plot(t, ecg_raw, 'r', 'LineWidth', 0.5); hold on;
+plot(t, ecg_clean_final, 'b', 'LineWidth', 1.5); hold off;
+title('So sánh ECG trước (Đỏ) và sau (Xanh) khi đi qua 2 bộ lọc');
+xlabel('Thời gian (giây)'); ylabel('Biên độ (mV)');
+legend('Tín hiệu lẫn nhiễu', 'Tín hiệu đã làm sạch');
+xlim([0 5]); grid on;
+
+
+%GIAI ĐOẠN 3
+% 1. Đạo hàm (Làm nổi bật sườn dốc)
+b_diff = [1, -1]; a_diff = 1;
+ecg_diff = filter(b_diff, a_diff, ecg_clean_final);
+
+% 2. Bình phương (Tôn dáng đỉnh R)
+ecg_sq = ecg_diff .^ 2;
+
+% 3. Tích phân cửa sổ trượt (Tạo bao hình)
+window_time = 0.15;                 
+window_length = round(window_time * fs); 
+b_int = ones(1, window_length) / window_length; 
+a_int = 1;
+ecg_mwi = filter(b_int, a_int, ecg_sq);
+
+% 4. Tìm đỉnh R bằng findpeaks
+min_height = max(ecg_mwi) * 0.2;
+min_distance = round(0.5 * fs);
+[pks, locs] = findpeaks(ecg_mwi, 'MinPeakHeight', min_height, 'MinPeakDistance', min_distance);
+
+% Tính nhịp tim (BPM)
+RR_intervals = diff(locs) / fs;     
+mean_RR = mean(RR_intervals);       
+heart_rate_BPM = round(60 / mean_RR); 
+
+fprintf('=> HOÀN THÀNH ĐẾM! Nhịp tim trung bình là: %d BPM\n', heart_rate_BPM);
+
+% 5. Vẽ đồ thị Pan-Tompkins
+figure('Name', 'Giai đoạn 3: Thuật toán Pan-Tompkins', 'Position', [200 200 900 600]);
+subplot(3,1,1);
+plot(t, ecg_clean_final, 'b'); hold on;
+plot(locs/fs, ecg_clean_final(locs), 'rv', 'MarkerFaceColor', 'r'); hold off;
+title(sprintf('Nhận diện đỉnh R trên tín hiệu sạch (Nhịp tim: %d BPM)', heart_rate_BPM));
+ylabel('Biên độ'); xlim([0 5]); grid on;
+
+subplot(3,1,2);
+plot(t, ecg_sq, 'k');
+title('Tín hiệu sau khi đạo hàm và bình phương');
+ylabel('Biên độ'); xlim([0 5]); grid on;
+
+subplot(3,1,3);
+plot(t, ecg_mwi, 'm'); hold on;
+plot(locs/fs, pks, 'rv', 'MarkerFaceColor', 'r'); hold off;
+title('Tín hiệu bao hình (Tích phân cửa sổ) và vị trí bắt đỉnh');
+xlabel('Thời gian (giây)'); ylabel('Biên độ'); xlim([0 5]); grid on;
+
+
+%GIAI ĐOẠN 4
+
+% Thiết lập ngưỡng an toàn
+low_limit = 60;
+high_limit = 100;
+
+if (heart_rate_BPM > high_limit || heart_rate_BPM < low_limit)
+    fprintf('CẢNH BÁO: Nhịp tim % d BPM là bất thường!\n', heart_rate_BPM);
+    status = 'Emergency';
+else
+    fprintf('THÔNG BÁO: Nhịp tim % d BPM bình thường.\n', heart_rate_BPM);
+    status = 'Normal';
+end
+
+status = 'Emergency'; 
+
+if strcmp(status, 'Emergency')
+    % 1. Thu âm
+    fs_voice = 16000; 
+    recorder = audiorecorder(fs_voice, 16, 1);
+    disp('Hãy nói lời cảnh báO vào micro trong 3 giây...');
+    
+    recordblocking(recorder, 3); 
+    disp('Đã thu âm xong');
+    voice_data = getaudiodata(recorder);
+
+    % 2. Tạo hiệu ứng Reverb bằng phương trình sai phân
+    delay_sec = 0.2;               
+    D = round(delay_sec * fs_voice);
+    g = 0.5;                       
+    b_reverb = 1;
+    a_reverb = [1, zeros(1, D-1), -g]; 
+    voice_reverb = filter(b_reverb, a_reverb, voice_data);
+
+    % 3.Lấy mẫu lại để làm trầm giọng
+    voice_final = resample(voice_reverb, 2, 3); 
+    
+    % 4. Phát ra loa
+    disp('Đang phát thông báo...');
+    sound(voice_final, fs_voice); 
+    
+    % 5. Vẽ đồ thị so sánh âm thanh
+    figure('Name', 'Giai đoạn 4: Xử lý âm thanh cảnh báo', 'Position', [250 250 900 500]);
+    subplot(2,1,1); plot(voice_data, 'b'); title('Tín hiệu giọng nói gốc'); xlim([0 length(voice_data)]);
+    subplot(2,1,2); plot(voice_final, 'r'); title('Giọng cảnh báo (Thêm Reverb + Làm trầm giọng)'); xlim([0 length(voice_final)]);
+else
+    disp('Hệ thống ổn định. Không kích hoạt loa cảnh báo.');
+end
+
